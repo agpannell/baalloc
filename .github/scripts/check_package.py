@@ -19,17 +19,38 @@ PACKAGE_FILES = {
     "src/baalloc.zig",
     "src/BlockAllocator.zig",
     "src/Demand.zig",
+    "src/PagePool.zig",
+    "src/ReservationQueue.zig",
+    "src/SizeClassAllocator.zig",
     "src/FixedAllocator/InventoryGuard.zig",
     "src/FixedAllocator/tests.zig",
+    "src/SizeClassAllocator/adapter.zig",
+    "src/SizeClassAllocator/arena.zig",
+    "src/SizeClassAllocator/backing_layout.zig",
+    "src/SizeClassAllocator/batch.zig",
+    "src/SizeClassAllocator/classes.zig",
+    "src/SizeClassAllocator/direct.zig",
+    "src/SizeClassAllocator/fixtures.zig",
+    "src/SizeClassAllocator/recovery.zig",
+    "src/SizeClassAllocator/slot_groups.zig",
+    "src/SizeClassAllocator/snapshot.zig",
+    "src/SizeClassAllocator/span_returns.zig",
+    "src/SizeClassAllocator/spans.zig",
+    "src/SizeClassAllocator/storage_model.zig",
+    "src/direct_runs.zig",
     "src/return_stack.zig",
+    "src/test_sync.zig",
 
     "examples/blocks.zig",
     "examples/cross_thread.zig",
+    "examples/mixed_cross_thread.zig",
+    "examples/mixed_size.zig",
     "examples/objects.zig",
     "examples/consumer/build.zig",
     "examples/consumer/build.zig.zon",
     "examples/consumer/main.zig",
 }
+
 
 def with_canaries(source: bytes) -> bytes:
     content = b"This file must not enter the package.\n"
@@ -49,6 +70,7 @@ def with_canaries(source: bytes) -> bytes:
             entry.size = len(content)
             bundle.addfile(entry, io.BytesIO(content))
     return probe.getvalue()
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -157,6 +179,7 @@ def main() -> None:
             check=True,
         )
         print(f"Verified {package_hash}: {len(actual)} exact files; canaries excluded")
+
 
 if __name__ == "__main__":
     main()

@@ -1,13 +1,14 @@
 # Baalloc
 
 Baalloc is a bounded allocator library for Zig. A game runtime can reserve
-memory during loading and give each worker its own handle. A fixed-size pool
-keeps inventory near each worker and distributes shared returns across several
-heads. A coalescing region serves independently released mixed-size requests.
-Each reservation caps the memory available to its allocator.
+memory during loading and give each worker its own handle. Workers reuse
+nearby storage, and independent return queues distribute the work of freeing
+objects from other threads. If available storage cannot serve a request,
+allocation fails within the reservation.
 
 | API | Choose it for |
 | --- | --- |
+| [`baalloc.SizeClassAllocator`](src/SizeClassAllocator.zig) | Mixed-size allocations distributed across worker handles |
 | [`baalloc.FixedAllocator(size, options)`](src/baalloc.zig) | A pool of one object size, with alignment and peer-transfer policy in `baalloc.FixedOptions` |
 | [`baalloc.BlockAllocator`](src/BlockAllocator.zig) | Variable-size allocations under a single region lock, with independently freed blocks |
 | [`baalloc.Demand`](src/Demand.zig) | Observing request sizes, alignments and simultaneous live storage to size a reservation |
@@ -20,11 +21,12 @@ Use **Zig 0.17.1**. Baalloc's example and test builds select LLVM.
 Baalloc has no external dependencies.
 
 ```sh
-zig build example-objects -Doptimize=safe
+zig build example-mixed-size -Doptimize=safe
 ```
 
-The example uses direct object calls and typed allocations on the same handle.
-[Objects example](examples/objects.zig)
+The example resizes a batch result and reports requested and occupied bytes.
+It then reserves a group of short direct runs in an unobserved arena.
+[Mixed-size example](examples/mixed_size.zig)
 
 ## Add Baalloc to an application
 
@@ -55,51 +57,53 @@ API tests. Run `zig build test -Doptimize=safe --seed=0` from that directory.
 
 ## Reserve backing during setup
 
-An allocator used at setup reserves the backing. The pool then serves requests
-within that backing. This program returns its object before deinitializing the
-pool and releasing the backing.
+An allocator used at setup reserves the backing. Each Baalloc handle then
+serves requests within that backing. This program retires the allocation
+before deinitializing the heap and releasing the backing.
 
 ```zig
 const std = @import("std");
 const baalloc = @import("baalloc");
 
 pub fn main() !void {
-    const Objects = baalloc.FixedAllocator(64, .{ .alignment = 16 });
+    const Heap = baalloc.SizeClassAllocator;
     const backing_allocator = std.heap.page_allocator;
-    const byte_count = try Objects.requiredBytes(128, 4);
+    const byte_count = try Heap.requiredBytes(256 * 1024, 4);
     const backing = try backing_allocator.alignedAlloc(
         u8,
-        .fromByteUnits(Objects.buffer_alignment),
+        .fromByteUnits(Heap.buffer_alignment),
         byte_count,
     );
     defer backing_allocator.free(backing);
-    baalloc.preTouchBacking(backing);
 
-    var objects: Objects = undefined;
-    try objects.init(backing, 4);
-    defer objects.deinit();
+    var heap: Heap = undefined;
+    try heap.init(backing, 4, null);
+    defer heap.deinit();
 
-    const local = objects.thread(0).allocator();
-    const value = try local.create(u64);
-    defer local.destroy(value);
-    value.* = 42;
+    const local = heap.thread(0).allocator();
+    const values = try local.alloc(u64, 40);
+    defer local.free(values);
+    @memset(values, 42);
 }
 ```
 
-The reservation has 128 slots across four handles. `requiredBytes` also counts
-metadata and padding. The owner is separate. Use `plan` to inspect an existing
-slice before initialization.
+Here 256 KiB budgets the data arena. Class rounding, retained spans and
+fragmentation affect how much payload fits. `requiredBytes` also counts
+metadata and padding. The root owner is separate. Use `plan` to inspect how
+an existing slice will be laid out before passing it to `init`.
 
-`preTouchBacking` stores a zero byte in every operating-system page the slice
-intersects. This can bring forward first-write page faults. Later residency is
-managed by the OS.
+To prepare fresh writable backing during loading, call
+`baalloc.preTouchBacking(backing)` before initializing the heap. It stores
+a zero byte in every operating-system page the slice intersects. This can
+bring forward first-write page faults. Later residency is managed by the OS.
+[Pre-touch and cross-thread return example](examples/mixed_cross_thread.zig)
 
 ## Ownership and concurrency
 
 Keep one owner per reservation. Keep backing, owners, handles and any attached
 observer at stable addresses during use. The backing and owner occupy disjoint
 storage. Return each allocation once after its final use. Stop all callers
-and return every allocation before deinitializing a pool or resetting a block
+and return every allocation before deinitializing a heap or resetting a block
 region. The caller can then reuse or release the backing.
 
 Assign distinct handles to concurrent callers to distribute contention.
@@ -107,9 +111,22 @@ Sharing a handle is safe and can make callers wait for a guard. Handles
 are application choices, with no automatic thread-local registration.
 A busy donor or a concurrent return can make an allocation transiently fail.
 
-An exhausted handle can recover objects from the shared return heads or
-steal inventory from a peer whose guard is available.
-[Storage and ownership guide](docs/design.md)
+A small foreign return goes to its original span. The owner integrates
+returns for reuse, and empty spans can supply other classes or direct
+page runs. `SizeClassAllocator.snapshot()` requires all allocator calls
+and publishers to stop. Live allocations can remain while taking that
+snapshot. A handle's `flush()` releases its unused spans and direct runs,
+its shared group's cached runs, and pending common returns. Flush each handle
+to recover unused inventory across the heap. Establish quiescence separately
+before inspecting storage.
+
+Use `allocBatch` for a known list of byte lengths and alignments. Supply one
+output entry per request and keep the two lists in distinct live storage.
+On failure the call releases every allocation it made. The allocator's
+placement and cache state can change before refusal. Every successful
+result can be resized or released independently. Pass the owned byte slices
+to `freeBatch`, including sentinel bytes when present.
+[Batch usage and placement](docs/design.md#batches)
 
 `ReturnStack` transfers an entire chain to a consumer. The publisher gives
 up access on publication and the nodes stay alive until detached. An empty
@@ -121,6 +138,8 @@ alive until calls stop and every retained chain is drained.
 
 | Example | Demonstrates | Run |
 | --- | --- | --- |
+| [Mixed-size](examples/mixed_size.zig) | Observed batch and resize, then grouped short direct runs | `zig build example-mixed-size` |
+| [Mixed cross-thread](examples/mixed_cross_thread.zig) | Arena preparation and small-slot returns through two entry points | `zig build example-mixed-cross-thread` |
 | [Objects](examples/objects.zig) | Fixed-size direct calls and a typed adapter | `zig build example-objects` |
 | [Blocks](examples/blocks.zig) | Observed region allocation and coalescing | `zig build example-blocks` |
 | [Cross-thread](examples/cross_thread.zig) | Batch transfer through a ReturnStack and full capacity recovery | `zig build example-cross-thread` |
@@ -133,6 +152,9 @@ python3 -m http.server --bind 127.0.0.1 8000 --directory zig-out/docs
 ```
 
 Open the generated reference at [localhost](http://127.0.0.1:8000/).
+For copyable usage on a narrow screen, see the
+[batch example](docs/design.md#batches) and the
+[storage report example](examples/mixed_size.zig).
 
 CI runs native x86-64 Linux in Debug, ReleaseSafe and ReleaseFast. It runs
 32-bit Linux and emulated AArch64 Linux in ReleaseSafe, compiles the

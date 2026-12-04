@@ -1,9 +1,31 @@
-//! Intrusive publication for ReturnStack.
+//! Shared intrusive return publication and aligned heads for embedded inventories.
 
 const std = @import("std");
 const baalloc = @import("baalloc.zig");
 
 pub const default_head_alignment = 64;
+
+// The containing allocation chooses the alignment for an embedded head.
+pub fn Aligned(comptime T: type, comptime link: []const u8, comptime head_alignment: usize) type {
+    if (@FieldType(T, link) != ?*T) @compileError("return-list link must have type ?*T");
+    return struct {
+        const Self = @This();
+
+        head: std.atomic.Value(?*T) align(head_alignment) = .init(null),
+
+        pub fn push(self: *Self, node: *T) void {
+            self.pushBatch(node, node);
+        }
+
+        pub fn pushBatch(self: *Self, first: *T, last: *T) void {
+            publish(T, link, &self.head, first, last, self.head.load(.monotonic));
+        }
+
+        pub fn detach(self: *Self) ?*T {
+            return self.head.swap(null, .acquire);
+        }
+    };
+}
 
 // Publish an exclusively owned chain using only the previously observed head address.
 pub fn publish(

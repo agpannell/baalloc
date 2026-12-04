@@ -23,6 +23,8 @@ pub fn build(b: *std.Build) void {
         name: []const u8,
         file: []const u8,
     }{
+        .{ .name = "mixed-size", .file = "mixed_size.zig" },
+        .{ .name = "mixed-cross-thread", .file = "mixed_cross_thread.zig" },
         .{ .name = "objects", .file = "objects.zig" },
         .{ .name = "blocks", .file = "blocks.zig" },
         .{ .name = "cross-thread", .file = "cross_thread.zig" },

@@ -30,10 +30,11 @@
 //! snapshot; quiesce providers for a complete report. Do not clear an observer while allocations
 //! remain: their later releases still belong to it.
 //!
-//! BlockAllocator reports automatically when its `demand` field is set before use or between empty,
-//! quiescent phases. This example owner keeps the observer beside storage at one final allocated
-//! address. The helper releases the label before reading totals. An otherwise idle owner then has
-//! zero live allocations and retains its peaks.
+//! SizeClassAllocator reports automatically when init receives an observer; BlockAllocator does so
+//! when its `demand` field is set before use or between empty, quiescent phases. This example owner
+//! keeps the observer beside storage at one final allocated address. The helper releases the label
+//! before reading totals. An otherwise idle owner then has zero live allocations and retains its
+//! peaks.
 //!
 //! ```zig
 //! const std = @import("std");

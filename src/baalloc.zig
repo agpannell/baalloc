@@ -1,7 +1,8 @@
 //! Bounded allocation and object recycling in caller-owned storage.
 //!
-//! Reserve backing during setup. Use FixedAllocator for a pool of one object size and assign a
-//! handle to each worker. Use BlockAllocator for a mixed-size region with one metadata lock.
+//! Reserve backing during setup. Use SizeClassAllocator for mixed-size requests and assign a handle
+//! to each worker. Choose FixedAllocator for a pool of one object size or BlockAllocator for a
+//! mixed-size region with one metadata lock.
 //!
 //! Keep the initialized owner and backing at stable, disjoint addresses until callers and clients
 //! retire. Distinct handles distribute contention. Copying a standard allocator value continues to
@@ -16,6 +17,7 @@ const builtin = @import("builtin");
 const InventoryGuard = @import("FixedAllocator/InventoryGuard.zig");
 const return_stack = @import("return_stack.zig");
 
+pub const SizeClassAllocator = @import("SizeClassAllocator.zig");
 pub const BlockAllocator = @import("BlockAllocator.zig");
 pub const Demand = @import("Demand.zig");
 
@@ -725,6 +727,7 @@ test "pre-touch writes one byte in each intersected page and preserves other byt
 }
 
 test {
+    _ = SizeClassAllocator;
     _ = @import("FixedAllocator/tests.zig");
     _ = BlockAllocator;
     _ = Demand;

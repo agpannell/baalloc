@@ -2,6 +2,156 @@
 const std = @import("std");
 const baalloc = @import("baalloc");
 
+test "size-class batches support adapter resize and recover all data" {
+    const Heap = baalloc.SizeClassAllocator;
+    const backing = try std.testing.allocator.alignedAlloc(
+        u8,
+        .fromByteUnits(Heap.buffer_alignment),
+        try Heap.requiredBytes(256 * 1024, 2),
+    );
+    defer std.testing.allocator.free(backing);
+    const layout = try Heap.plan(backing, 2);
+    try std.testing.expect(layout.data_bytes >= 256 * 1024);
+    baalloc.preTouchBacking(backing);
+    var demand: baalloc.Demand = .{};
+    var heap: Heap = undefined;
+    try heap.init(backing, 2, &demand);
+    defer heap.deinit();
+    const handle = heap.thread(0);
+    const allocator = handle.allocator();
+    {
+        const requests = [_]Heap.Thread.BatchRequest{
+            .{ .length = 129, .alignment = .fromByteUnits(64) },
+            .{ .length = 12289, .alignment = .fromByteUnits(16384) },
+        };
+        var allocations: [requests.len][]u8 = undefined;
+        try handle.allocBatch(&requests, &allocations);
+        var small: []align(64) u8 = @alignCast(allocations[0]);
+        var direct: []align(16384) u8 = @alignCast(allocations[1]);
+        defer handle.freeBatch(&.{ small, direct });
+        @memset(small, 0x31);
+        try std.testing.expect(allocator.resize(small, 65));
+        small = small.ptr[0..65];
+        try std.testing.expect(allocator.resize(small, 129));
+        small = small.ptr[0..129];
+        try std.testing.expect(std.mem.allEqual(u8, small[0..65], 0x31));
+
+        @memset(direct, 0xa7);
+        const original_charge = demand.read().live_charged_bytes;
+        try std.testing.expect(allocator.resize(direct, 64));
+        direct = direct.ptr[0..64];
+        try std.testing.expect(allocator.resize(direct, 12289));
+        direct = direct.ptr[0..12289];
+        try std.testing.expect(std.mem.allEqual(u8, direct[0..64], 0xa7));
+        const live = heap.snapshot();
+        const totals = demand.read();
+        try std.testing.expectEqual(2, totals.live_allocations);
+        try std.testing.expectEqual(original_charge, totals.live_charged_bytes);
+        try std.testing.expectEqual(
+            totals.live_charged_bytes,
+            live.live_small_charged_bytes + live.direct_charged_bytes,
+        );
+        try std.testing.expectEqual(1, live.live_small_allocations);
+        try std.testing.expectEqual(1, live.direct_allocations);
+        const direct_bytes = live.direct_charged_bytes + live.cached_direct_bytes;
+        try std.testing.expectEqual(
+            live.data_bytes,
+            live.free_bytes + live.small_span_bytes + direct_bytes,
+        );
+    }
+    heap.thread(0).flush();
+    const recovered = heap.snapshot();
+    try std.testing.expectEqual(layout.data_bytes, recovered.free_bytes);
+    try std.testing.expectEqual(layout.data_bytes, recovered.largest_free_run);
+    try std.testing.expectEqual(0, demand.read().live_allocations);
+}
+
+test "an unobserved direct batch has independent page-sized charges" {
+    const Heap = baalloc.SizeClassAllocator;
+    const backing = try std.testing.allocator.alignedAlloc(
+        u8,
+        .fromByteUnits(Heap.buffer_alignment),
+        try Heap.requiredBytes(32 * 1024 * 1024, 4),
+    );
+    defer std.testing.allocator.free(backing);
+    var heap: Heap = undefined;
+    try heap.init(backing, 4, null);
+    defer heap.deinit();
+    const handle = heap.thread(0);
+    const page = Heap.page_size;
+    const requests = [_]Heap.Thread.BatchRequest{
+        .{ .length = 9 * page - 1 },
+        .{ .length = 14 * page },
+        .{ .length = 16 * page },
+    };
+    {
+        var slices: [requests.len][]u8 = undefined;
+        try handle.allocBatch(&requests, &slices);
+        var returned = false;
+        defer {
+            if (returned) handle.freeBatch(slices[1..]) else handle.freeBatch(&slices);
+        }
+        for (requests, slices) |request, bytes| {
+            try std.testing.expectEqual(request.length, bytes.len);
+            try std.testing.expectEqual(0, @intFromPtr(bytes.ptr) % page);
+        }
+        try std.testing.expectEqual(slices[0].ptr + 9 * page, slices[1].ptr);
+        try std.testing.expectEqual(slices[1].ptr + 14 * page, slices[2].ptr);
+        try std.testing.expectEqual(39 * page, heap.snapshot().direct_charged_bytes);
+
+        @memset(slices[1], 0x9e);
+        heap.free(slices[0]);
+        returned = true;
+        try std.testing.expectEqual(30 * page, heap.snapshot().direct_charged_bytes);
+        try std.testing.expect(std.mem.allEqual(u8, slices[1], 0x9e));
+    }
+    handle.flush();
+    const recovered = heap.snapshot();
+    try std.testing.expectEqual(recovered.data_bytes, recovered.largest_free_run);
+}
+
+test "a foreign size-class adapter ends demand before queued storage is integrated" {
+    const Heap = baalloc.SizeClassAllocator;
+    const backing = try std.testing.allocator.alignedAlloc(
+        u8,
+        .fromByteUnits(Heap.buffer_alignment),
+        try Heap.requiredBytes(128 * 1024, 2),
+    );
+    defer std.testing.allocator.free(backing);
+    var demand: baalloc.Demand = .{};
+    var heap: Heap = undefined;
+    try heap.init(backing, 2, &demand);
+    defer heap.deinit();
+    const local = heap.thread(0).allocator();
+    // A 101-byte allocation uses an ordinary small slot. A foreign free queues it on the span until
+    // the owning handle integrates it.
+    const bytes = try local.alloc(u8, 101);
+    var owned = true;
+    defer if (owned) local.free(bytes);
+    @memset(bytes, 0x31);
+    const Remote = struct {
+        fn run(owner: *Heap, allocation: []u8, valid: *bool) void {
+            valid.* = std.mem.allEqual(u8, allocation, 0x31);
+            owner.thread(1).allocator().free(allocation);
+        }
+    };
+    var valid = false;
+    const worker = try std.Thread.spawn(.{}, Remote.run, .{ &heap, bytes, &valid });
+    owned = false;
+    worker.join();
+    try std.testing.expect(valid);
+    const pending = heap.snapshot();
+    try std.testing.expectEqual(0, demand.read().live_allocations);
+    try std.testing.expectEqual(0, pending.live_small_allocations);
+    try std.testing.expectEqual(1, pending.pending_returns);
+    try std.testing.expect(pending.pending_span_bytes != 0);
+    heap.thread(0).flush();
+    const recovered = heap.snapshot();
+    try std.testing.expectEqual(0, recovered.pending_returns);
+    try std.testing.expectEqual(recovered.data_bytes, recovered.free_bytes);
+    try std.testing.expectEqual(recovered.data_bytes, recovered.largest_free_run);
+}
+
 test "fixed handles share one bounded reservation across a remote return" {
     const options: baalloc.FixedOptions = .{ .alignment = 16 };
     const Items = baalloc.FixedAllocator(64, options);

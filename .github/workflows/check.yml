@@ -1,0 +1,71 @@
+name: Check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  zig:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        optimize: [debug, safe, fast]
+    env:
+      ZIG_VERSION: 0.17.1
+      ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the selected compiler
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/zig.tar.xz"
+          curl --fail --location --retry 3 \
+            "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz" \
+            --output "$archive"
+          echo "$ZIG_SHA256  $archive" | sha256sum --check
+          tar -xf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION" >> "$GITHUB_PATH"
+          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$RUNNER_TEMP/zig-cache" >> "$GITHUB_ENV"
+      - name: Check compiler and formatting
+        run: |
+          test "$(zig version)" = "$ZIG_VERSION"
+          zig fmt --check build.zig build.zig.zon src examples
+      - name: Run library tests and examples
+        run: zig build test examples -Doptimize=${{ matrix.optimize }} -Dcpu=baseline -j2 --seed=0 --summary all
+      - name: Test a separate consumer
+        working-directory: examples/consumer
+        run: zig build test -Doptimize=${{ matrix.optimize }} -Dcpu=baseline -j2 --seed=0 --summary all
+      - name: Execute the 32-bit tests, examples and consumer
+        if: matrix.optimize == 'safe'
+        run: |
+          zig build test examples -Doptimize=safe -Dtarget=x86-linux-musl -Dcpu=baseline -j2 --seed=0 --summary all
+          cd examples/consumer
+          zig build test -Doptimize=safe -Dtarget=x86-linux-musl -Dcpu=baseline -j2 --seed=0 --summary all
+      - name: Compile Windows tests, examples and consumer
+        if: matrix.optimize == 'safe'
+        run: |
+          zig build check -Doptimize=safe -Dtarget=x86_64-windows-gnu -Dcpu=baseline -j2 --seed=0 --summary all
+          cd examples/consumer
+          zig build check -Doptimize=safe -Dtarget=x86_64-windows-gnu -Dcpu=baseline -j2 --seed=0 --summary all
+      - name: Execute AArch64 tests, examples and consumer
+        if: matrix.optimize == 'safe'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends qemu-user
+          zig build test examples -Doptimize=safe -Dtarget=aarch64-linux-musl -Dcpu=baseline -fqemu -j2 --seed=0 --summary all
+          cd examples/consumer
+          zig build test -Doptimize=safe -Dtarget=aarch64-linux-musl -Dcpu=baseline -fqemu -j2 --seed=0 --summary all
+      - name: Check concurrent library paths with ThreadSanitizer
+        if: matrix.optimize == 'safe'
+        run: |
+          zig test -fllvm -Osafe -fsanitize-thread -lc --test-no-exec \
+            -femit-bin="$RUNNER_TEMP/baalloc-tsan" src/baalloc.zig
+          "$RUNNER_TEMP/baalloc-tsan" --seed=0
+      - name: Check fetched package and reference
+        if: matrix.optimize == 'safe'
+        run: python3 .github/scripts/check_package.py

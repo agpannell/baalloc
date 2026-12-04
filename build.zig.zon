@@ -1,0 +1,19 @@
+.{
+    .name = .baalloc,
+    .version = "0.0.0",
+    .fingerprint = 0xe05c3dc53360ae7e,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",                             "build.zig.zon",
+        "LICENSE",                               "README.md",
+        "docs/design.md",                        "src/baalloc.zig",
+        "src/BlockAllocator.zig",                "src/Demand.zig",
+        "src/FixedAllocator/InventoryGuard.zig", "src/FixedAllocator/tests.zig",
+
+        "src/return_stack.zig",                  "examples/blocks.zig",
+        "examples/cross_thread.zig",             "examples/objects.zig",
+        "examples/consumer/build.zig",           "examples/consumer/build.zig.zon",
+        "examples/consumer/main.zig",
+    },
+}

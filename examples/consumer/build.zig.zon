@@ -1,0 +1,8 @@
+.{
+    .name = .baalloc_consumer,
+    .version = "0.0.0",
+    .fingerprint = 0x4032eaada10a6def,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{ .baalloc = .{ .path = "../.." } },
+    .paths = .{ "build.zig", "build.zig.zon", "main.zig" },
+}

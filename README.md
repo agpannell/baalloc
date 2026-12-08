@@ -1,10 +1,14 @@
 # Baalloc
 
-Baalloc is a bounded allocator library for Zig. A game runtime can reserve
-memory during loading and give each worker its own handle. Workers reuse
-nearby storage, and independent return queues distribute the work of freeing
-objects from other threads. If available storage cannot serve a request,
-allocation fails within the reservation.
+Baalloc is a bounded allocator library for Zig designed for low, consistent
+allocation latency in games and other workloads with tight time budgets.
+A game can reserve backing memory during loading so allocations during a
+frame draw from that reservation.
+
+The per-thread allocators use handles assigned by the application so each
+worker can reuse local storage. Independent return queues distribute
+cross-thread frees to reduce contention. A request fails when the available
+storage cannot serve it.
 
 | API | Choose it for |
 | --- | --- |
